@@ -1,11 +1,19 @@
 """
 Indic-Chat Configuration — Pydantic Settings
-Loads from .env file with sensible defaults.
+Loads from .env file with sensible defaults and fail-closed production checks.
 """
 
-from pydantic_settings import BaseSettings
-from typing import Optional
+import logging
+import secrets
 from functools import lru_cache
+from typing import Optional
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings
+
+logger = logging.getLogger("indic-chat.config")
+
+_PLACEHOLDER_JWT_SECRETS = {"", "change-this-to-a-random-secret-key"}
 
 
 class Settings(BaseSettings):
@@ -25,8 +33,10 @@ class Settings(BaseSettings):
     GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
 
     # --- Teacher Dashboard Auth ---
-    TEACHER_PASSWORD: str = "admin"
-    JWT_SECRET: str = "change-this-to-a-random-secret-key"
+    TEACHER_PASSWORD_HASH: Optional[str] = None
+    # Development-only fallback; ignored when APP_ENV != "development".
+    TEACHER_PASSWORD: Optional[str] = None
+    JWT_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 480
 
@@ -48,6 +58,7 @@ class Settings(BaseSettings):
 
     # --- Rate Limiting ---
     RATE_LIMIT: str = "10/minute"
+    AUTH_RATE_LIMIT: str = "5/minute"
 
     # --- App ---
     APP_ENV: str = "development"
@@ -66,6 +77,36 @@ class Settings(BaseSettings):
     ]
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
+
+    @model_validator(mode="after")
+    def validate_security_settings(self) -> "Settings":
+        is_dev = self.APP_ENV.lower() == "development"
+
+        if self.JWT_SECRET in _PLACEHOLDER_JWT_SECRETS:
+            if not is_dev:
+                raise ValueError(
+                    "JWT_SECRET must be set to a strong random value when APP_ENV != 'development'."
+                )
+            self.JWT_SECRET = secrets.token_urlsafe(32)
+            logger.warning(
+                "JWT_SECRET is unset/placeholder in development; generated an ephemeral secret for this process."
+            )
+        elif not is_dev and len(self.JWT_SECRET) < 32:
+            raise ValueError(
+                "JWT_SECRET must be at least 32 characters long when APP_ENV != 'development'."
+            )
+
+        if not is_dev:
+            if not self.TEACHER_PASSWORD_HASH or not self.TEACHER_PASSWORD_HASH.startswith("$2"):
+                raise ValueError(
+                    "TEACHER_PASSWORD_HASH must be set to a valid bcrypt hash when APP_ENV != 'development'."
+                )
+        elif not self.TEACHER_PASSWORD_HASH and not self.TEACHER_PASSWORD:
+            logger.warning(
+                "Neither TEACHER_PASSWORD_HASH nor TEACHER_PASSWORD is set; teacher login will return 503."
+            )
+
+        return self
 
 
 @lru_cache()

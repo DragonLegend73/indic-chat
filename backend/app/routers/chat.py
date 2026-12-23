@@ -6,13 +6,16 @@ POST /api/chat: full English-pivot pipeline with SSE streaming.
 import json
 import logging
 import asyncio
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.database import get_db
+from app.config import get_settings
+from app.limiter import limiter
+from app.models.database import async_session_factory, get_db
 from app.models.student import Student, Interaction
 from app.services.llm import get_llm_service
 from app.services.language import get_language_service
@@ -28,7 +31,7 @@ router = APIRouter()
 
 class ChatRequest(BaseModel):
     student_id: int
-    message: str
+    message: str = Field(..., min_length=1, max_length=4000)
 
 
 class ChatResponse(BaseModel):
@@ -41,7 +44,8 @@ class ChatResponse(BaseModel):
 
 
 @router.post("/chat")
-async def chat(req: ChatRequest, request: Request, db: AsyncSession = Depends(get_db)):
+@limiter.limit(get_settings().RATE_LIMIT)
+async def chat(request: Request, req: ChatRequest, db: AsyncSession = Depends(get_db)):
     """
     Main chat endpoint — non-streaming version.
     Full English-pivot pipeline:
@@ -56,11 +60,10 @@ async def chat(req: ChatRequest, request: Request, db: AsyncSession = Depends(ge
     """
 
     # Get student
-    from sqlalchemy import select
     result = await db.execute(select(Student).where(Student.id == req.student_id))
     student = result.scalar_one_or_none()
     if not student:
-        return {"error": f"Student {req.student_id} not found"}
+        raise HTTPException(status_code=404, detail=f"Student {req.student_id} not found")
 
     # 1. Language detection
     lang_service = get_language_service()
@@ -77,7 +80,6 @@ async def chat(req: ChatRequest, request: Request, db: AsyncSession = Depends(ge
         logger.info(f"Auto-detection: detected={detected_lang}, confidence={detection.confidence}")
         if detection.confidence < 0.5:
             # Fallback to history for response language
-            from sqlalchemy import select
             last_interaction = await db.execute(
                 select(Interaction)
                 .where(Interaction.student_id == student.id)
@@ -179,19 +181,17 @@ async def chat(req: ChatRequest, request: Request, db: AsyncSession = Depends(ge
 
 
 @router.post("/chat/stream")
-async def chat_stream(req: ChatRequest, request: Request, db: AsyncSession = Depends(get_db)):
+@limiter.limit(get_settings().RATE_LIMIT)
+async def chat_stream(request: Request, req: ChatRequest, db: AsyncSession = Depends(get_db)):
     """
     Streaming chat endpoint — SSE (Server-Sent Events).
     Streams tokens as they're generated for real-time UI.
     """
     # Get student
-    from sqlalchemy import select
     result = await db.execute(select(Student).where(Student.id == req.student_id))
     student = result.scalar_one_or_none()
     if not student:
-        async def error_stream():
-            yield f"data: {json.dumps({'error': 'Student not found'})}\n\n"
-        return StreamingResponse(error_stream(), media_type="text/event-stream")
+        raise HTTPException(status_code=404, detail=f"Student {req.student_id} not found")
 
     # Language detection
     lang_service = get_language_service()
@@ -294,7 +294,7 @@ async def chat_stream(req: ChatRequest, request: Request, db: AsyncSession = Dep
         adaptive.history.add(student.id, "user", english_query)
         adaptive.history.add(student.id, "assistant", full_response)
 
-        # Log interaction
+        # Log interaction with a dedicated session so generator teardown cannot race get_db().
         interaction = Interaction(
             student_id=student.id,
             query=req.message,
@@ -307,11 +307,12 @@ async def chat_stream(req: ChatRequest, request: Request, db: AsyncSession = Dep
             difficulty=student.current_difficulty,
             rag_chunks_used=len(rag_chunks),
         )
-        db.add(interaction)
         try:
-            await db.commit()
-        except:
-            pass # Generator commit could be tricky depending on session state, but safe to try.
+            async with async_session_factory() as log_session:
+                log_session.add(interaction)
+                await log_session.commit()
+        except Exception:
+            logger.exception("Failed to persist streaming chat interaction for student_id=%s", student.id)
 
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
 

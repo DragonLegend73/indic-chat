@@ -79,7 +79,8 @@ backend/check_*.py
 backend/verify_*.py
 backend/verify_*.sh
 backend/api_test.py
-test_*.py
+/test_*.py
+!backend/tests/test_*.py
 
 # --- Jupyter ---
 .ipynb_checkpoints/
