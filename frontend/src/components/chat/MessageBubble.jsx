@@ -41,7 +41,15 @@ export default function MessageBubble({ message, student }) {
           ) : (
             <ReactMarkdown
               remarkPlugins={[remarkGfm, remarkMath]}
-              rehypePlugins={[rehypeKatex]}
+              rehypePlugins={[[rehypeKatex, { strict: 'ignore', trust: false, maxExpand: 1000 }]]}
+              disallowedElements={['img', 'script', 'iframe', 'object', 'embed', 'form']}
+              components={{
+                a: ({ href, children, ...props }) => (
+                  <a href={href} target="_blank" rel="noopener noreferrer nofollow" {...props}>
+                    {children}
+                  </a>
+                ),
+              }}
             >
               {message.content || '...'}
             </ReactMarkdown>

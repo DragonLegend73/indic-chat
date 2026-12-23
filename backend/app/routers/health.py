@@ -1,9 +1,12 @@
 """
-Health Check Router — Reports status of all services.
+Health Check Router — Reports status of all services without leaking internal errors.
 """
 
-from fastapi import APIRouter
 import logging
+
+from fastapi import APIRouter
+
+from app.config import get_settings
 
 logger = logging.getLogger("indic-chat.health")
 router = APIRouter()
@@ -15,6 +18,7 @@ async def health_check():
     Check the health of all system components.
     Returns status of each service for monitoring.
     """
+    settings = get_settings()
     health = {
         "status": "ok",
         "services": {}
@@ -24,7 +28,7 @@ async def health_check():
     try:
         import httpx
         async with httpx.AsyncClient(timeout=3.0) as client:
-            resp = await client.get("http://localhost:11434/api/tags")
+            resp = await client.get(f"{settings.OLLAMA_BASE_URL}/api/tags")
             if resp.status_code == 200:
                 models = resp.json().get("models", [])
                 model_names = [m.get("name", "") for m in models]
@@ -33,9 +37,10 @@ async def health_check():
                     "models": model_names,
                 }
             else:
-                health["services"]["ollama"] = {"status": "error", "detail": f"HTTP {resp.status_code}"}
-    except Exception as e:
-        health["services"]["ollama"] = {"status": "unreachable", "detail": str(e)}
+                health["services"]["ollama"] = {"status": "error"}
+    except Exception:
+        logger.warning("Health check: Ollama unreachable")
+        health["services"]["ollama"] = {"status": "unreachable"}
 
     # 2. Check SQLite
     try:
@@ -45,14 +50,13 @@ async def health_check():
             result = await session.execute(text("SELECT 1"))
             result.scalar()
         health["services"]["sqlite"] = {"status": "ok"}
-    except Exception as e:
-        health["services"]["sqlite"] = {"status": "error", "detail": str(e)}
+    except Exception:
+        logger.warning("Health check: SQLite check failed")
+        health["services"]["sqlite"] = {"status": "error"}
 
     # 3. Check ChromaDB
     try:
         import chromadb
-        from app.config import get_settings
-        settings = get_settings()
         client = chromadb.PersistentClient(path=settings.CHROMA_DB_PATH)
         collections = client.list_collections()
         col_info = {}
@@ -62,8 +66,9 @@ async def health_check():
             "status": "ok",
             "collections": col_info,
         }
-    except Exception as e:
-        health["services"]["chromadb"] = {"status": "error", "detail": str(e)}
+    except Exception:
+        logger.warning("Health check: ChromaDB check failed")
+        health["services"]["chromadb"] = {"status": "error"}
 
     # Set overall status
     statuses = [s.get("status") for s in health["services"].values()]

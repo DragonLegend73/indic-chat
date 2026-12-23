@@ -4,11 +4,15 @@ Quiz Router — Generate and evaluate quiz questions.
 
 import json
 import logging
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
+from app.limiter import limiter
 from app.models.database import get_db
 from app.models.student import Student, QuizAttempt
 from app.services.llm import get_llm_service
@@ -25,25 +29,26 @@ router = APIRouter()
 
 class QuizGenerateRequest(BaseModel):
     student_id: int
-    topic: str = "general"
-    subject: str = "math"
+    topic: str = Field(default="general", min_length=1, max_length=200)
+    subject: Literal["math", "science", "english"] = "math"
 
 
 class QuizEvaluateRequest(BaseModel):
     student_id: int
-    question: str
-    student_answer: str
-    correct_answer: str
-    topic: str = "general"
+    question: str = Field(..., min_length=1, max_length=2000)
+    student_answer: str = Field(..., min_length=1, max_length=500)
+    correct_answer: str = Field(..., min_length=1, max_length=500)
+    topic: str = Field(default="general", min_length=1, max_length=200)
 
 
 @router.post("/quiz/generate")
-async def generate_quiz(req: QuizGenerateRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(get_settings().RATE_LIMIT)
+async def generate_quiz(request: Request, req: QuizGenerateRequest, db: AsyncSession = Depends(get_db)):
     """Generate a quiz question based on topic and difficulty."""
     result = await db.execute(select(Student).where(Student.id == req.student_id))
     student = result.scalar_one_or_none()
     if not student:
-        return {"error": "Student not found"}
+        raise HTTPException(status_code=404, detail="Student not found")
 
     lang_service = get_language_service()
     trans_service = get_translation_service()
@@ -59,16 +64,16 @@ async def generate_quiz(req: QuizGenerateRequest, db: AsyncSession = Depends(get
     if detected_lang != "eng_Latn":
         try:
             english_topic = await trans_service.translate_async(req.topic, detected_lang, "eng_Latn")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Topic translation failed (%s)", type(e).__name__)
 
     # Get RAG context for the topic
     rag = get_rag_service()
     chunks = []
     try:
         chunks = rag.retrieve(english_topic, top_k=3, subject=req.subject)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Quiz RAG retrieval failed (%s)", type(e).__name__)
 
     rag_context = "\n\n".join(c["content"] for c in chunks) if chunks else "Use general NCERT Class 10 knowledge."
 
@@ -112,12 +117,13 @@ async def generate_quiz(req: QuizGenerateRequest, db: AsyncSession = Depends(get
 
 
 @router.post("/quiz/evaluate")
-async def evaluate_answer(req: QuizEvaluateRequest, db: AsyncSession = Depends(get_db)):
+@limiter.limit(get_settings().RATE_LIMIT)
+async def evaluate_answer(request: Request, req: QuizEvaluateRequest, db: AsyncSession = Depends(get_db)):
     """Evaluate a student's quiz answer and update adaptive model."""
     result = await db.execute(select(Student).where(Student.id == req.student_id))
     student = result.scalar_one_or_none()
     if not student:
-        return {"error": "Student not found"}
+        raise HTTPException(status_code=404, detail="Student not found")
 
     lang_service = get_language_service()
     trans_service = get_translation_service()
@@ -133,8 +139,8 @@ async def evaluate_answer(req: QuizEvaluateRequest, db: AsyncSession = Depends(g
     if detected_lang != "eng_Latn":
         try:
             english_answer = await trans_service.translate_async(req.student_answer, detected_lang, "eng_Latn")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Quiz answer translation failed (%s)", type(e).__name__)
 
     # Translate question and correct answer back to English for the LLM prompt
     english_question = req.question
@@ -144,14 +150,14 @@ async def evaluate_answer(req: QuizEvaluateRequest, db: AsyncSession = Depends(g
         try:
             english_question = await trans_service.translate_async(req.question, response_lang, "eng_Latn")
             english_correct_answer = await trans_service.translate_async(req.correct_answer, response_lang, "eng_Latn")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Quiz prompt translation failed (%s)", type(e).__name__)
     elif response_lang == "auto" and detected_lang != "eng_Latn":
         try:
             english_question = await trans_service.translate_async(req.question, detected_lang, "eng_Latn")
             english_correct_answer = await trans_service.translate_async(req.correct_answer, detected_lang, "eng_Latn")
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Quiz auto prompt translation failed (%s)", type(e).__name__)
 
     # Check correctness
     is_correct = english_answer.strip().upper() == english_correct_answer.strip().upper() or req.student_answer.strip().upper() == req.correct_answer.strip().upper()

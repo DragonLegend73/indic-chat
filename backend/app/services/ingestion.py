@@ -11,6 +11,10 @@ from typing import Optional
 logger = logging.getLogger("indic-chat.ingestion")
 
 
+_ALLOWED_SUBJECTS = {"math", "science", "english"}
+_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
 class IngestionService:
     """
     PDF → text extraction → chunking → ChromaDB storage.
@@ -23,33 +27,71 @@ class IngestionService:
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
 
-    def extract_text_from_pdf(self, pdf_path: str) -> list[dict]:
+    def _validate_pdf_file(self, pdf_path: str, allowed_root: Optional[Path] = None) -> Path:
+        """Validate path containment, extension, size, and PDF magic header."""
+        from app.config import get_settings
+
+        settings = get_settings()
+        resolved = Path(pdf_path).resolve()
+
+        if allowed_root is not None:
+            root_resolved = allowed_root.resolve()
+            if root_resolved not in resolved.parents:
+                raise ValueError(f"Refusing to ingest file outside directory: {pdf_path}")
+
+        if not resolved.is_file():
+            raise FileNotFoundError(f"PDF file not found: {pdf_path}")
+
+        if resolved.suffix.lower() != ".pdf":
+            raise ValueError(f"Unsupported file type (expected .pdf): {resolved.name}")
+
+        size = resolved.stat().st_size
+        if size <= 0 or size > settings.MAX_PDF_BYTES:
+            raise ValueError(
+                f"PDF size ({size} bytes) exceeds limit ({settings.MAX_PDF_BYTES} bytes)."
+            )
+
+        with open(resolved, "rb") as f:
+            header = f.read(5)
+        if header != b"%PDF-":
+            raise ValueError(f"File does not have a valid PDF header: {resolved.name}")
+
+        return resolved
+
+    def extract_text_from_pdf(self, pdf_path: str, allowed_root: Optional[Path] = None) -> list[dict]:
         """
         Extract text from a PDF file.
         Returns list of { page: int, text: str, method: str }.
         """
         import fitz  # PyMuPDF
+        from app.config import get_settings
 
-        doc = fitz.open(pdf_path)
+        validated_path = self._validate_pdf_file(pdf_path, allowed_root=allowed_root)
+        max_pages = get_settings().MAX_PDF_PAGES
+        doc = fitz.open(str(validated_path))
         pages = []
 
-        for page_num in range(len(doc)):
-            page = doc[page_num]
-            text = page.get_text("text").strip()
+        try:
+            if len(doc) > max_pages:
+                raise ValueError(f"PDF page count ({len(doc)}) exceeds limit ({max_pages}).")
 
-            # Check quality: if too many non-printable chars, try OCR
-            if text and self._text_quality(text) > 0.7:
-                pages.append({"page": page_num + 1, "text": text, "method": "pymupdf"})
-            else:
-                # Fallback to OCR
-                ocr_text = self._ocr_page(page)
-                if ocr_text:
-                    pages.append({"page": page_num + 1, "text": ocr_text, "method": "tesseract"})
-                elif text:
-                    # Use whatever PyMuPDF got
-                    pages.append({"page": page_num + 1, "text": text, "method": "pymupdf_low_quality"})
+            for page_num in range(len(doc)):
+                page = doc[page_num]
+                text = page.get_text("text").strip()
 
-        doc.close()
+                # Check quality: if too many non-printable chars, try OCR
+                if text and self._text_quality(text) > 0.7:
+                    pages.append({"page": page_num + 1, "text": text, "method": "pymupdf"})
+                else:
+                    # Fallback to OCR
+                    ocr_text = self._ocr_page(page)
+                    if ocr_text:
+                        pages.append({"page": page_num + 1, "text": ocr_text, "method": "tesseract"})
+                    elif text:
+                        # Use whatever PyMuPDF got
+                        pages.append({"page": page_num + 1, "text": text, "method": "pymupdf_low_quality"})
+        finally:
+            doc.close()
         return pages
 
     def _text_quality(self, text: str) -> float:
@@ -103,8 +145,10 @@ class IngestionService:
             else:
                 if current_chunk:
                     chunk_meta = {**(metadata or {}), "chunk_index": chunk_idx}
+                    source_id = _SAFE_ID_RE.sub("_", str(chunk_meta.get("source", "doc"))).strip("_") or "doc"
+                    page_num = chunk_meta.get("page", 0)
                     chunks.append({
-                        "id": f"{metadata.get('source', 'doc')}_{chunk_idx}",
+                        "id": f"{source_id}_p{page_num}_{chunk_idx}",
                         "content": current_chunk.strip(),
                         "metadata": chunk_meta,
                     })
@@ -118,26 +162,34 @@ class IngestionService:
         # Don't forget the last chunk
         if current_chunk.strip():
             chunk_meta = {**(metadata or {}), "chunk_index": chunk_idx}
+            source_id = _SAFE_ID_RE.sub("_", str(chunk_meta.get("source", "doc"))).strip("_") or "doc"
+            page_num = chunk_meta.get("page", 0)
             chunks.append({
-                "id": f"{metadata.get('source', 'doc')}_{chunk_idx}",
+                "id": f"{source_id}_p{page_num}_{chunk_idx}",
                 "content": current_chunk.strip(),
                 "metadata": chunk_meta,
             })
 
         return chunks
 
-    def ingest_pdf(self, pdf_path: str, subject: str, language: str = "eng") -> int:
+    def ingest_pdf(
+        self, pdf_path: str, subject: str, language: str = "eng", allowed_root: Optional[Path] = None
+    ) -> int:
         """
         Full pipeline: PDF → extract → chunk → store in ChromaDB.
         Returns number of chunks added.
         """
         from app.services.rag import get_rag_service
 
-        logger.info(f"Ingesting: {pdf_path}")
-        pages = self.extract_text_from_pdf(pdf_path)
+        if subject not in _ALLOWED_SUBJECTS:
+            raise ValueError(f"Unsupported subject: {subject}")
+
+        validated = self._validate_pdf_file(pdf_path, allowed_root=allowed_root)
+        logger.info("Ingesting: %s", validated.name)
+        pages = self.extract_text_from_pdf(str(validated), allowed_root=allowed_root)
 
         all_chunks = []
-        source_name = Path(pdf_path).stem
+        source_name = _SAFE_ID_RE.sub("_", validated.stem).strip("_") or "doc"
 
         for page_data in pages:
             metadata = {
@@ -153,16 +205,18 @@ class IngestionService:
         if all_chunks:
             rag = get_rag_service()
             rag.add_chunks(all_chunks)
-            logger.info(f"✅ Ingested {len(all_chunks)} chunks from {source_name}")
+            logger.info("✅ Ingested %d chunks from %s", len(all_chunks), source_name)
 
         return len(all_chunks)
 
     def ingest_directory(self, pdf_dir: str, subject: str, language: str = "eng") -> int:
-        """Ingest all PDFs in a directory."""
-        pdf_path = Path(pdf_dir)
+        """Ingest all PDFs in a directory (rejecting symlinks escaping pdf_dir)."""
+        pdf_path = Path(pdf_dir).resolve()
+        if not pdf_path.is_dir():
+            raise FileNotFoundError(f"Directory not found: {pdf_dir}")
         total = 0
         for pdf_file in sorted(pdf_path.glob("*.pdf")):
-            total += self.ingest_pdf(str(pdf_file), subject, language)
+            total += self.ingest_pdf(str(pdf_file), subject, language, allowed_root=pdf_path)
         return total
 
 

@@ -7,6 +7,7 @@ import logging
 import secrets
 from functools import lru_cache
 from typing import Optional
+from urllib.parse import urlparse
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings
@@ -55,6 +56,18 @@ class Settings(BaseSettings):
     INDICLID_MODEL_PATH: str = "./models/indiclid"
     INDICTRANS2_EN_INDIC_MODEL: str = "ai4bharat/indictrans2-en-indic-dist-200M"
     INDICTRANS2_INDIC_EN_MODEL: str = "ai4bharat/indictrans2-indic-en-dist-200M"
+    # Pinned Hugging Face commit SHAs for reproducible, tamper-resistant loads.
+    INDICTRANS2_EN_INDIC_REVISION: str = "2cfd0a20057756d756bf3e53528f492afc52f91a"
+    INDICTRANS2_INDIC_EN_REVISION: str = "d66a2122ad6d28184f3dc3797b652bd80ae3f65f"
+    TRUST_REMOTE_CODE: bool = True
+    INDICTRANS2_ALLOWED_REPOS: list[str] = [
+        "ai4bharat/indictrans2-en-indic-dist-200M",
+        "ai4bharat/indictrans2-indic-en-dist-200M",
+    ]
+
+    # --- Ingestion Limits ---
+    MAX_PDF_BYTES: int = 50 * 1024 * 1024  # 50 MB
+    MAX_PDF_PAGES: int = 500
 
     # --- Rate Limiting ---
     RATE_LIMIT: str = "10/minute"
@@ -105,6 +118,12 @@ class Settings(BaseSettings):
             logger.warning(
                 "Neither TEACHER_PASSWORD_HASH nor TEACHER_PASSWORD is set; teacher login will return 503."
             )
+
+        for field_name in ("OLLAMA_BASE_URL", "OPENROUTER_BASE_URL", "GROQ_BASE_URL"):
+            url = getattr(self, field_name)
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError(f"{field_name} must be a valid http(s) URL.")
 
         return self
 

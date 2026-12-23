@@ -73,7 +73,8 @@ trap cleanup EXIT INT TERM
 # 4. Launch Uvicorn in a new Process Group
 # Using setsid isolates uvicorn and its reload workers into their own process 
 # group where PGID == PID. This allows atomic cleanup.
-setsid "$VENV_PATH/bin/uvicorn" app.main:app --host 0.0.0.0 --port $SERVER_PORT --reload &
+HOST="${HOST:-127.0.0.1}"
+setsid "$VENV_PATH/bin/uvicorn" app.main:app --host "$HOST" --port $SERVER_PORT --reload &
 SERVER_PID=$!
 
 # Wait for the background process (Streams stdout to terminal and catches Ctrl+C)

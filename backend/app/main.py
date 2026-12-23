@@ -78,12 +78,17 @@ async def lifespan(app: FastAPI):
         logger.error(f"Error unloading models: {e}")
 
 
-# Create FastAPI app
+_is_dev = settings.APP_ENV.lower() == "development"
+
+# Create FastAPI app (disable interactive OpenAPI docs outside development)
 app = FastAPI(
     title="Indic-Chat",
     description="Multilingual Adaptive AI Tutoring System for Indian Learners",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url="/docs" if _is_dev else None,
+    redoc_url="/redoc" if _is_dev else None,
+    openapi_url="/openapi.json" if _is_dev else None,
 )
 
 # Rate limiting
@@ -98,6 +103,30 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
+
+
+# --- Security Headers Middleware ---
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+
+    if not (_is_dev and request.url.path in {"/docs", "/redoc", "/openapi.json"}):
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+
+    if not _is_dev:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+
+    if request.url.path.startswith(("/api/auth/", "/api/analytics/")):
+        response.headers["Cache-Control"] = "no-store"
+
+    return response
 
 
 # --- Global Exception Handler ---

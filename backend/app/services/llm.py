@@ -10,7 +10,6 @@ from typing import AsyncGenerator, Optional
 from app.config import get_settings
 
 logger = logging.getLogger("indic-chat.llm")
-settings = get_settings()
 
 
 class LLMService:
@@ -21,8 +20,11 @@ class LLMService:
     """
 
     def __init__(self):
-        self.provider = settings.LLM_PROVIDER
         self._client = httpx.AsyncClient(timeout=120.0)
+
+    @property
+    def provider(self) -> str:
+        return get_settings().LLM_PROVIDER
 
     async def generate(
         self,
@@ -32,13 +34,14 @@ class LLMService:
         max_tokens: int = 4096,
     ) -> str:
         """Generate a complete response (non-streaming)."""
+        prompt = prompt.replace("<|think|>", "")
         if thinking:
             prompt = f"<|think|>\n{prompt}"
 
         try:
             return await self._dispatch(prompt, system, max_tokens)
         except Exception as e:
-            logger.warning(f"Primary LLM ({self.provider}) failed: {e}. Trying fallback...")
+            logger.warning("Primary LLM (%s) failed (%s). Trying fallback...", self.provider, type(e).__name__)
             return await self._fallback_generate(prompt, system, max_tokens)
 
     async def generate_stream(
@@ -49,6 +52,7 @@ class LLMService:
         max_tokens: int = 4096,
     ) -> AsyncGenerator[str, None]:
         """Stream tokens one at a time. Yields text chunks."""
+        prompt = prompt.replace("<|think|>", "")
         if thinking:
             prompt = f"<|think|>\n{prompt}"
 
@@ -56,13 +60,14 @@ class LLMService:
             async for chunk in self._dispatch_stream(prompt, system, max_tokens):
                 yield chunk
         except Exception as e:
-            logger.warning(f"Streaming LLM ({self.provider}) failed: {e}. Trying fallback...")
+            logger.warning("Streaming LLM (%s) failed (%s). Trying fallback...", self.provider, type(e).__name__)
             async for chunk in self._fallback_stream(prompt, system, max_tokens):
                 yield chunk
 
     # --- Provider Dispatch ---
 
     async def _dispatch(self, prompt: str, system: str, max_tokens: int) -> str:
+        settings = get_settings()
         match self.provider:
             case "ollama":
                 return await self._ollama_generate(prompt, system, max_tokens)
@@ -84,6 +89,7 @@ class LLMService:
                 return await self._ollama_generate(prompt, system, max_tokens)
 
     async def _dispatch_stream(self, prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
+        settings = get_settings()
         match self.provider:
             case "ollama":
                 async for chunk in self._ollama_stream(prompt, system, max_tokens):
@@ -112,6 +118,7 @@ class LLMService:
 
     async def _ollama_generate(self, prompt: str, system: str, max_tokens: int) -> str:
         """Generate using local Ollama server."""
+        settings = get_settings()
         payload = {
             "model": settings.OLLAMA_MODEL,
             "prompt": prompt,
@@ -128,6 +135,7 @@ class LLMService:
 
     async def _ollama_stream(self, prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
         """Stream from local Ollama server."""
+        settings = get_settings()
         payload = {
             "model": settings.OLLAMA_MODEL,
             "prompt": prompt,
@@ -154,10 +162,12 @@ class LLMService:
     # --- OpenAI-Compatible (OpenRouter, Groq) ---
 
     async def _openai_compatible_generate(
-        self, base_url: str, api_key: str, model: str,
+        self, base_url: str, api_key: Optional[str], model: str,
         prompt: str, system: str, max_tokens: int,
     ) -> str:
         """Generate using OpenAI-compatible API."""
+        if not api_key:
+            raise ValueError("LLM API key is not configured.")
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -177,10 +187,12 @@ class LLMService:
         return resp.json()["choices"][0]["message"]["content"]
 
     async def _openai_compatible_stream(
-        self, base_url: str, api_key: str, model: str,
+        self, base_url: str, api_key: Optional[str], model: str,
         prompt: str, system: str, max_tokens: int,
     ) -> AsyncGenerator[str, None]:
         """Stream from OpenAI-compatible API."""
+        if not api_key:
+            raise ValueError("LLM API key is not configured.")
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -212,6 +224,7 @@ class LLMService:
 
     async def _fallback_generate(self, prompt: str, system: str, max_tokens: int) -> str:
         """Try fallback providers in order."""
+        settings = get_settings()
         fallbacks = []
         if self.provider != "openrouter" and settings.OPENROUTER_API_KEY:
             fallbacks.append(("openrouter", settings.OPENROUTER_BASE_URL, settings.OPENROUTER_API_KEY, settings.OPENROUTER_MODEL))
@@ -220,15 +233,16 @@ class LLMService:
 
         for name, base_url, api_key, model in fallbacks:
             try:
-                logger.info(f"Trying fallback: {name}")
+                logger.info("Trying fallback: %s", name)
                 return await self._openai_compatible_generate(base_url, api_key, model, prompt, system, max_tokens)
             except Exception as e:
-                logger.warning(f"Fallback {name} also failed: {e}")
+                logger.warning("Fallback %s failed (%s)", name, type(e).__name__)
 
         return "I'm sorry, all AI providers are currently unavailable. Please try again later."
 
     async def _fallback_stream(self, prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
         """Try fallback providers for streaming."""
+        settings = get_settings()
         fallbacks = []
         if self.provider != "openrouter" and settings.OPENROUTER_API_KEY:
             fallbacks.append(("openrouter", settings.OPENROUTER_BASE_URL, settings.OPENROUTER_API_KEY, settings.OPENROUTER_MODEL))
@@ -237,12 +251,12 @@ class LLMService:
 
         for name, base_url, api_key, model in fallbacks:
             try:
-                logger.info(f"Trying streaming fallback: {name}")
+                logger.info("Trying streaming fallback: %s", name)
                 async for chunk in self._openai_compatible_stream(base_url, api_key, model, prompt, system, max_tokens):
                     yield chunk
                 return
             except Exception as e:
-                logger.warning(f"Streaming fallback {name} failed: {e}")
+                logger.warning("Streaming fallback %s failed (%s)", name, type(e).__name__)
 
         yield "I'm sorry, all AI providers are currently unavailable. Please try again later."
 

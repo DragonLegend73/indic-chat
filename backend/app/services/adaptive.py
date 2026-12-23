@@ -12,23 +12,31 @@ logger = logging.getLogger("indic-chat.adaptive")
 
 
 class ConversationHistory:
-    """In-memory sliding-window conversation history per student session."""
+    """In-memory bounded sliding-window conversation history per student session."""
 
-    def __init__(self, max_messages: int = 8, timeout_minutes: int = 30):
+    def __init__(self, max_messages: int = 8, timeout_minutes: int = 30, max_sessions: int = 500):
         self._histories: dict[int, list[dict]] = defaultdict(list)
         self._last_active: dict[int, datetime] = {}
         self._max = max_messages
         self._timeout = timedelta(minutes=timeout_minutes)
+        self._max_sessions = max_sessions
+
+    def _evict_if_full(self):
+        if len(self._last_active) >= self._max_sessions:
+            oldest_id = min(self._last_active, key=self._last_active.get)
+            self._histories.pop(oldest_id, None)
+            self._last_active.pop(oldest_id, None)
 
     def add(self, student_id: int, role: str, content: str):
         """Add a message to the student's history."""
         now = datetime.now()
-        # Clear stale sessions
-        if student_id in self._last_active:
-            if now - self._last_active[student_id] > self._timeout:
-                self._histories[student_id] = []
+        if student_id not in self._last_active:
+            self._evict_if_full()
+        elif now - self._last_active[student_id] > self._timeout:
+            self._histories[student_id] = []
 
-        self._histories[student_id].append({"role": role, "content": content[:500]})
+        safe_role = "user" if role == "user" else "assistant"
+        self._histories[student_id].append({"role": safe_role, "content": content[:500]})
         self._last_active[student_id] = now
 
         # Trim to max

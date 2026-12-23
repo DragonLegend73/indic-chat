@@ -101,24 +101,36 @@ class TranslationService:
                 logger.info("Loading IndicTrans2 models (v4.39.3 stable path)...")
                 device = "cuda" if torch.cuda.is_available() else "cpu"
 
+                for model_id in (settings.INDICTRANS2_INDIC_EN_MODEL, settings.INDICTRANS2_EN_INDIC_MODEL):
+                    if model_id not in settings.INDICTRANS2_ALLOWED_REPOS:
+                        raise ValueError(
+                            f"Refusing to load unallowlisted IndicTrans2 model: {model_id}"
+                        )
+
                 # --- Indic → English ---
                 self._indic_to_en_tokenizer = AutoTokenizer.from_pretrained(
-                    settings.INDICTRANS2_INDIC_EN_MODEL, trust_remote_code=True
+                    settings.INDICTRANS2_INDIC_EN_MODEL,
+                    revision=settings.INDICTRANS2_INDIC_EN_REVISION,
+                    trust_remote_code=settings.TRUST_REMOTE_CODE,
                 )
                 self._indic_to_en_model = AutoModelForSeq2SeqLM.from_pretrained(
-                    settings.INDICTRANS2_INDIC_EN_MODEL, 
-                    trust_remote_code=True, 
-                    torch_dtype=torch.float16 if device == "cuda" else torch.float32
+                    settings.INDICTRANS2_INDIC_EN_MODEL,
+                    revision=settings.INDICTRANS2_INDIC_EN_REVISION,
+                    trust_remote_code=settings.TRUST_REMOTE_CODE,
+                    torch_dtype=torch.float16 if device == "cuda" else torch.float32,
                 ).to(device)
 
                 # --- English → Indic ---
                 self._en_to_indic_tokenizer = AutoTokenizer.from_pretrained(
-                    settings.INDICTRANS2_EN_INDIC_MODEL, trust_remote_code=True
+                    settings.INDICTRANS2_EN_INDIC_MODEL,
+                    revision=settings.INDICTRANS2_EN_INDIC_REVISION,
+                    trust_remote_code=settings.TRUST_REMOTE_CODE,
                 )
                 self._en_to_indic_model = AutoModelForSeq2SeqLM.from_pretrained(
                     settings.INDICTRANS2_EN_INDIC_MODEL,
-                    trust_remote_code=True,
-                    torch_dtype=torch.float16 if device == "cuda" else torch.float32
+                    revision=settings.INDICTRANS2_EN_INDIC_REVISION,
+                    trust_remote_code=settings.TRUST_REMOTE_CODE,
+                    torch_dtype=torch.float16 if device == "cuda" else torch.float32,
                 ).to(device)
 
                 # Ensure weight tying is active (v4 handles this better)
@@ -255,10 +267,20 @@ class TranslationService:
 
         return text
 
+    MAX_INPUT_CHARS = 8000
+
     def translate(self, text: str, src_lang: str, tgt_lang: str) -> str:
+        from app.config import get_settings
+
+        supported = set(get_settings().SUPPORTED_LANGUAGES)
+        if src_lang not in supported or tgt_lang not in supported:
+            raise ValueError("Unsupported translation language code.")
         if src_lang == tgt_lang or not text.strip():
             return text
-        cache_key = hashlib.md5(f"{text}:{src_lang}:{tgt_lang}".encode()).hexdigest()
+        if len(text) > self.MAX_INPUT_CHARS:
+            text = text[:self.MAX_INPUT_CHARS]
+
+        cache_key = hashlib.sha256(f"{text}:{src_lang}:{tgt_lang}".encode("utf-8")).hexdigest()
         cached = self._cache.get(cache_key)
         if cached:
             return cached

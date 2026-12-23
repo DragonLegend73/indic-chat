@@ -215,7 +215,6 @@ export default function DashboardPage() {
                               e.stopPropagation();
                               e.preventDefault();
                             }
-                            console.log("Opening delete confirmation for:", s.name);
                             setConfirmModal({ show: true, studentId: s.id, studentName: s.name });
                           }}
                           onLanguageChange={async (newLang) => {
@@ -260,9 +259,7 @@ export default function DashboardPage() {
             setConfirmModal({ show: false, studentId: null, studentName: "" });
             setUpdatingId(id);
             try {
-              console.log("Calling deleteStudent API for ID:", id);
               await deleteStudent(id);
-              console.log("Delete successful, refreshing list...");
               load();
             } catch (e) {
               console.error("Deletion failed:", e);
@@ -331,10 +328,7 @@ function StudentRow({ student, isExpanded, weakTopics, isUpdating, onToggleExpan
               {isExpanded ? 'Close' : 'Details'}
             </button>
             <button
-              onClick={(e) => {
-                console.log("Button internal onClick fired");
-                onDelete(e);
-              }}
+              onClick={onDelete}
               disabled={isUpdating}
               className="text-xs px-2 py-1 rounded-lg border border-red-500/20 text-red-500 hover:text-red-400 hover:bg-red-500/10 hover:border-red-500/30 transition-all disabled:opacity-50"
               title="Delete Student"

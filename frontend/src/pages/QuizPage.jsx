@@ -204,7 +204,15 @@ export default function QuizPage() {
             <div className="text-base font-medium leading-relaxed text-[#ececec] markdown-body">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm, remarkMath]}
-                rehypePlugins={[rehypeKatex]}
+                rehypePlugins={[[rehypeKatex, { strict: 'ignore', trust: false, maxExpand: 1000 }]]}
+                disallowedElements={['img', 'script', 'iframe', 'object', 'embed', 'form']}
+                components={{
+                  a: ({ href, children, ...props }) => (
+                    <a href={href} target="_blank" rel="noopener noreferrer nofollow" {...props}>
+                      {children}
+                    </a>
+                  ),
+                }}
               >
                 {question.question}
               </ReactMarkdown>
@@ -228,7 +236,15 @@ export default function QuizPage() {
                     >
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm, remarkMath]}
-                        rehypePlugins={[rehypeKatex]}
+                        rehypePlugins={[[rehypeKatex, { strict: 'ignore', trust: false, maxExpand: 1000 }]]}
+                        disallowedElements={['img', 'script', 'iframe', 'object', 'embed', 'form']}
+                        components={{
+                          a: ({ href, children, ...props }) => (
+                            <a href={href} target="_blank" rel="noopener noreferrer nofollow" {...props}>
+                              {children}
+                            </a>
+                          ),
+                        }}
                       >
                         {opt}
                       </ReactMarkdown>
@@ -275,7 +291,15 @@ export default function QuizPage() {
               <div className="rounded-xl p-4 text-sm text-[#b4b4b4] leading-relaxed border border-white/[0.06] markdown-body" style={{ background: '#3a3a3a' }}>
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm, remarkMath]}
-                  rehypePlugins={[rehypeKatex]}
+                  rehypePlugins={[[rehypeKatex, { strict: 'ignore', trust: false, maxExpand: 1000 }]]}
+                  disallowedElements={['img', 'script', 'iframe', 'object', 'embed', 'form']}
+                  components={{
+                    a: ({ href, children, ...props }) => (
+                      <a href={href} target="_blank" rel="noopener noreferrer nofollow" {...props}>
+                        {children}
+                      </a>
+                    ),
+                  }}
                 >
                   {result.feedback}
                 </ReactMarkdown>

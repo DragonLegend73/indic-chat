@@ -4,7 +4,7 @@ Languages Router — Exposes supported language metadata.
 
 import json
 from pathlib import Path
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 router = APIRouter()
 
@@ -41,4 +41,4 @@ async def get_language(code: str):
     for lang in languages:
         if lang["code"] == code:
             return lang
-    return {"error": f"Language '{code}' not found"}
+    raise HTTPException(status_code=404, detail=f"Language '{code}' not found")
